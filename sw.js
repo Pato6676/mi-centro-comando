@@ -1,6 +1,6 @@
 // Service worker: guarda la app para abrirla sin conexión.
-const CACHE = 'centro-comando-v2';
-const FILES = ['./', './index.html', './styles.css', './app.js', './core.js', './widgets.js', './manifest.json',
+const CACHE = 'centro-comando-v3';
+const FILES = ['./', './index.html', './styles.css', './app.js', './core.js', './themes.js', './widgets.js', './manifest.json',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {

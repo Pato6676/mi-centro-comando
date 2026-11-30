@@ -116,7 +116,7 @@
     name: 'Tareas del día', icon: '✅', size: 1,
     desc: 'Lista con etiquetas editables, barra de progreso y traspaso automático de pendientes.',
     defaults: () => ({
-      cats: [['c1', 'Universidad', '#0a84ff'], ['c2', 'Trabajo', '#ff9f0a'], ['c3', 'Proyectos', '#bf5af2'], ['c4', 'Casa', '#30d158']].map(([id, name, c]) => ({ id, name, color: c })),
+      cats: [['c1', 'Universidad', '#8b5cf6'], ['c2', 'Trabajo', '#f59e0b'], ['c3', 'Proyectos', '#ec4899'], ['c4', 'Casa', '#10b981']].map(([id, name, c]) => ({ id, name, color: c })),
       items: [], filter: 'all',
     }),
     fix(o) {
@@ -159,7 +159,7 @@
         if (d.filter !== 'all' && !catOf(d.filter)) d.filter = 'all';
         chips.hidden = d.cats.length < 1;
         chips.replaceChildren(...[{ id: 'all', name: 'Todas' }, ...d.cats].map((c) =>
-          h('button', { type: 'button', class: 'fchip' + (d.filter === c.id ? ' on' : ''), style: c.color ? `--c:${c.color}` : '', text: c.name, onclick: () => { d.filter = c.id; save(); render(); } })));
+          h('button', { type: 'button', class: 'fchip' + (d.filter === c.id ? ' on' : ''), style: c.color ? `--c:${c.color}` : undefined, text: c.name, onclick: () => { d.filter = c.id; save(); render(); } })));
         const order = (x) => { const i = d.cats.findIndex((c) => c.id === x.cat); return i < 0 ? 99 : i; };
         list.replaceChildren(...d.items.filter((x) => d.filter === 'all' || x.cat === d.filter).sort((a, b) => a.done - b.done || order(a) - order(b))
           .map((x) => h('li', { class: 'item' + (x.done ? ' done' : '') },

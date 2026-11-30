@@ -122,21 +122,15 @@
   };
 
   /* ---------- Temas y ajustes ---------- */
-  CC.THEMES = {
-    midnight: { name: 'Medianoche', dark: true, meta: '#070914', sw: ['#1d4ed8', '#7c3aed'] },
-    graphite: { name: 'Grafito', dark: true, meta: '#0e0f12', sw: ['#3b4252', '#6b7280'] },
-    sunset: { name: 'Atardecer', dark: true, meta: '#1a0b14', sw: ['#ff6a3d', '#c2185b'] },
-    forest: { name: 'Bosque', dark: true, meta: '#07130e', sw: ['#16a34a', '#0d9488'] },
-    light: { name: 'Claro', dark: false, meta: '#eef1f7', sw: ['#bfdbfe', '#e9d5ff'] },
-    sand: { name: 'Arena', dark: false, meta: '#f6efe4', sw: ['#fed7aa', '#fde68a'] },
-  };
-  CC.ACCENTS = ['#0a84ff', '#30d158', '#ff9f0a', '#ff453a', '#bf5af2', '#64d2ff', '#ff6482', '#ffd60a'];
   CC.TZ = [['', 'Zona del dispositivo (recomendado)'], ['America/Mexico_City', 'Ciudad de México'], ['America/Cancun', 'Cancún'],
     ['America/Hermosillo', 'Hermosillo'], ['America/Tijuana', 'Tijuana'], ['America/Bogota', 'Bogotá'], ['America/Lima', 'Lima'],
     ['America/Santiago', 'Santiago'], ['America/Argentina/Buenos_Aires', 'Buenos Aires'], ['America/New_York', 'Nueva York'],
     ['America/Los_Angeles', 'Los Ángeles'], ['Europe/Madrid', 'Madrid'], ['UTC', 'UTC']];
 
-  CC.defaultSettings = () => ({ theme: 'midnight', accent: '#0a84ff', density: 'comfortable', cols: 'auto', cards: 'glass', tz: '', name: '', currency: 'MXN', lastExport: '' });
+  CC.defaultSettings = () => ({
+    theme: 'midnight', custom: null, template: 'midnight', accent: CC.THEMES.midnight.accent, density: 'comfortable', cols: 'auto',
+    cards: 'glass', radius: 'soft', font: 'system', saved: [], tz: '', name: '', currency: 'MXN', lastExport: '',
+  });
   CC.blank = () => ({ version: 2, settings: CC.defaultSettings(), layout: [], data: {} });
 
   CC.addInst = (state, type, title = '') => {
@@ -154,11 +148,28 @@
     if (!Array.isArray(raw.layout)) return CC.migrateV1 ? CC.migrateV1(raw) : null;
     const set = isObj(raw.settings) ? raw.settings : {};
     const d = st.settings;
-    if (CC.THEMES[set.theme]) d.theme = set.theme;
-    d.accent = color(set.accent, d.accent);
+    d.custom = CC.normPal(set.custom);
+    if (set.theme === 'custom' ? d.custom : CC.THEMES[set.theme]) d.theme = set.theme;
+    d.accent = color(set.accent, CC.THEMES[d.theme] ? CC.THEMES[d.theme].accent : d.accent);
+    // datos de la versión anterior que nunca cambiaron el acento azul original: usar el acento del tema
+    if (!('radius' in set) && set.accent === '#0a84ff' && d.theme === 'midnight') d.accent = CC.THEMES.midnight.accent;
+    d.template = s(set.template, 24);
     if (['compact', 'comfortable', 'spacious'].includes(set.density)) d.density = set.density;
     if (['auto', '1', '2', '3', '4'].includes(String(set.cols))) d.cols = String(set.cols);
     if (['glass', 'solid'].includes(set.cards)) d.cards = set.cards;
+    if (CC.RADII[set.radius]) d.radius = set.radius;
+    if (CC.FONTS[set.font]) d.font = set.font;
+    d.saved = arr(set.saved, 12).map((t) => {
+      const pal = CC.normPal(t.pal);
+      if (!pal) return null;
+      return {
+        id: s(t.id, 20) || uid(), name: s(t.name, 30) || 'Mi estilo', pal, accent: color(t.accent, '#a78bfa'),
+        cards: ['glass', 'solid'].includes(t.cards) ? t.cards : 'glass',
+        density: ['compact', 'comfortable', 'spacious'].includes(t.density) ? t.density : 'comfortable',
+        radius: CC.RADII[t.radius] ? t.radius : 'soft', font: CC.FONTS[t.font] ? t.font : 'system',
+        layout: Array.isArray(t.layout) ? t.layout.filter((k) => CC.types[k]).slice(0, 30) : [],
+      };
+    }).filter(Boolean);
     if (CC.TZ.some(([v]) => v === set.tz)) d.tz = set.tz;
     d.name = s(set.name, 30);
     if (CC.CURRENCIES.includes(set.currency)) d.currency = set.currency;
