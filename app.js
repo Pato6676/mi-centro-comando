@@ -39,17 +39,14 @@
   }
 
   /* ---------- Apariencia ---------- */
-  function onAccent(hex) {
-    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-    return 0.299 * r + 0.587 * g + 0.114 * b > 165 ? '#111111' : '#ffffff';
-  }
   function applyAppearance() {
-    const st = CC.state.settings, root = document.documentElement, th = CC.THEMES[st.theme];
-    root.dataset.theme = st.theme; root.dataset.density = st.density; root.dataset.cols = st.cols; root.dataset.cards = st.cards;
-    root.style.setProperty('--accent', st.accent);
-    root.style.setProperty('--on-accent', onAccent(st.accent));
-    root.style.colorScheme = th.dark ? 'dark' : 'light';
-    for (const [name, val] of [['theme-color', th.meta], ['color-scheme', th.dark ? 'dark' : 'light']]) {
+    const st = CC.state.settings, root = document.documentElement, pal = CC.palette();
+    root.dataset.density = st.density; root.dataset.cols = st.cols; root.dataset.cards = st.cards; root.dataset.mode = pal.mode;
+    for (const [k, v] of Object.entries(CC.styleVars(pal, st.accent, st.radius, st.font))) {
+      if (v == null) root.style.removeProperty(k); else root.style.setProperty(k, v);
+    }
+    root.style.colorScheme = pal.mode;
+    for (const [name, val] of [['theme-color', pal.base], ['color-scheme', pal.mode]]) {
       const m = document.querySelector(`meta[name="${name}"]`);
       if (m) m.setAttribute('content', val);
     }
@@ -181,7 +178,7 @@
   /* ---------- Gestor "Personalizar" ---------- */
   const sheet = $('#sheet'), sheetBody = $('#sheetBody');
   let tab = 'sections';
-  const TABS = [['sections', 'Secciones'], ['catalog', 'Catálogo'], ['look', 'Apariencia'], ['data', 'Datos']];
+  const TABS = [['sections', 'Secciones'], ['catalog', 'Catálogo'], ['templates', 'Plantillas'], ['look', 'Estilo'], ['data', 'Datos']];
 
   function openSheet(t) {
     tab = t || tab;
@@ -192,7 +189,7 @@
     if (!sheet.open) return;
     const y = top ? 0 : sheetBody.scrollTop;
     $('#sheetTabs').replaceChildren(...TABS.map(([k, l]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === k), class: tab === k ? 'on' : '', text: l, onclick: () => { tab = k; refreshSheet(true); } })));
-    sheetBody.replaceChildren({ sections: panelSections, catalog: panelCatalog, look: panelLook, data: panelData }[tab]());
+    sheetBody.replaceChildren({ sections: panelSections, catalog: panelCatalog, templates: panelTemplates, look: panelLook, data: panelData }[tab]());
     sheetBody.scrollTop = y;
   }
   $('#sheetClose').addEventListener('click', () => sheet.close());
@@ -253,25 +250,153 @@
   function seg(opts, cur, pick, label) {
     return h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label }, opts.map(([v, l]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(cur === v), class: cur === v ? 'on' : '', text: l, onclick: () => pick(v) })));
   }
+
+  /* ----- Plantillas: galería con vista previa ----- */
+  function preview(t) {
+    const el = h('div', { class: 'pv', 'data-cards': t.cards },
+      h('div', { class: 'pv-title' }, h('span', { class: 'pv-dot' }), h('span', { text: 'Buenas tardes' }), h('span', { class: 'pv-pill' })),
+      h('div', { class: 'pv-card' },
+        h('div', { class: 'pv-row' }, h('i', { class: 'pv-ck on' }), h('b', { class: 'pv-line w70' })),
+        h('div', { class: 'pv-row' }, h('i', { class: 'pv-ck' }), h('b', { class: 'pv-line w50' })),
+        h('div', { class: 'pv-row' }, h('i', { class: 'pv-ck' }), h('b', { class: 'pv-line w60' }))),
+      h('div', { class: 'pv-card' }, h('b', { class: 'pv-line w40' }), h('div', { class: 'pv-bar' }, h('i')), h('span', { class: 'pv-btn', text: 'Aa' })));
+    for (const [k, v] of Object.entries(CC.styleVars(t.pal, t.accent, t.radius, t.font))) if (v != null) el.style.setProperty(k, v);
+    return el;
+  }
+
+  function applyStyle(t) {
+    const st = CC.state.settings;
+    if (t.mine) { st.theme = 'custom'; st.custom = CC.clonePal(t.pal); } else st.theme = t.id;
+    Object.assign(st, { accent: t.accent, cards: t.cards, density: t.density, radius: t.radius, font: t.font, template: t.id });
+  }
+
+  /** Reordena el panel según la sugerencia: reutiliza secciones existentes, agrega las que faltan y oculta (sin borrar) el resto. */
+  function applyLayout(types) {
+    const L = CC.state.layout, used = new Set(), next = [];
+    for (const type of types) {
+      let inst = L.find((l) => l.type === type && !used.has(l.id));
+      if (inst) inst.hidden = false;
+      else { CC.addInst(CC.state, type); inst = L[L.length - 1]; }
+      used.add(inst.id); next.push(inst);
+    }
+    const rest = L.filter((l) => !used.has(l.id));
+    rest.forEach((l) => { l.hidden = true; });
+    L.splice(0, L.length, ...next, ...rest);
+  }
+
+  function chooseTemplate(t) {
+    const done = (withLayout) => {
+      applyStyle(t);
+      if (withLayout) applyLayout(t.layout);
+      applyAppearance(); commit();
+      toast(`✨ “${t.name}” aplicada`);
+    };
+    if (!t.layout || !t.layout.length) return done(false);
+    const names = t.layout.map((k) => CC.types[k] && CC.types[k].name).filter(Boolean);
+    const dlg = h('dialog', { class: 'dlg' });
+    const close = (fn) => () => { dlg.close(); fn && fn(); };
+    dlg.append(
+      h('h3', { text: `Aplicar “${t.name}”` }),
+      preview(t),
+      h('p', { class: 'small', text: 'Distribución sugerida: ' + names.join(' · ') }),
+      h('p', { class: 'muted small', text: 'Si aplicas también la distribución, las secciones que no estén en la lista se ocultan (no se borran) y se agregan las que falten.' }),
+      h('div', { class: 'stack' },
+        h('button', { class: 'btn primary', type: 'button', text: 'Estilo + distribución sugerida', onclick: close(() => done(true)) }),
+        h('button', { class: 'btn', type: 'button', text: 'Solo colores y estilo', onclick: close(() => done(false)) }),
+        h('button', { class: 'btn ghost', type: 'button', text: 'Cancelar', onclick: close() })));
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
+  function panelTemplates() {
+    const st = CC.state.settings;
+    const card = (t, mine) => h('div', { class: 'tplwrap' },
+      h('button', { type: 'button', class: 'tpl' + (st.template === t.id ? ' on' : ''), 'aria-pressed': String(st.template === t.id), onclick: () => chooseTemplate(t) },
+        preview(t),
+        h('strong', {}, t.name, st.template === t.id ? h('span', { class: 'badge', text: 'Activa' }) : null),
+        h('span', { class: 'muted small', text: mine ? `Mi plantilla${t.layout.length ? ' · con distribución' : ''}` : t.desc })),
+      mine ? h('button', { type: 'button', class: 'tpl-del', 'aria-label': 'Eliminar plantilla', title: 'Eliminar', text: '✕', onclick: () => {
+        if (!confirm(`¿Eliminar tu plantilla "${t.name}"?`)) return;
+        st.saved = st.saved.filter((x) => x.id !== t.id); CC.save(); refreshSheet();
+      } }) : null);
+    const wrap = h('div', {}, h('p', { class: 'muted small', text: 'Elige una plantilla con un clic: cambia fondo, tarjetas, bordes, acento, esquinas y tipografía. Las que tienen distribución sugerida te preguntan si también quieres acomodar las secciones.' }));
+    if (st.saved.length) wrap.append(h('h4', { text: 'Mis plantillas' }), h('div', { class: 'tplgrid' }, st.saved.map((t) => card({ ...t, mine: true }, true))));
+    wrap.append(h('h4', { text: 'Estéticas completas' }), h('div', { class: 'tplgrid' }, CC.TEMPLATES.filter((t) => t.group === 'full').map((t) => card(t, false))),
+      h('h4', { text: 'Temas base (solo colores)' }), h('div', { class: 'tplgrid' }, CC.TEMPLATES.filter((t) => t.group === 'base').map((t) => card(t, false))),
+      h('p', { class: 'muted small', text: '¿Quieres algo propio? Ve a la pestaña Estilo para ajustar colores y guárdalo como plantilla.' }));
+    return wrap;
+  }
+
+  /* ----- Estilo: acento, paleta propia, tarjetas, esquinas, tipografía, densidad… ----- */
   function panelLook() {
     const st = CC.state.settings;
-    const set = (k, v) => { st[k] = v; applyAppearance(); CC.save(); renderBoard(); refreshSheet(); };
+    const live = () => { st.template = ''; applyAppearance(); CC.save(); };
+    const set = (k, v) => { st[k] = v; live(); renderBoard(); refreshSheet(); };
     const sec = (title, ...kids) => h('div', { class: 'opt' }, h('h4', { text: title }), kids);
+    const pal = CC.palette();
+    const custom = st.theme === 'custom' && st.custom;
+
+    const paletteSel = h('select', { 'aria-label': 'Paleta base', onchange: (e) => {
+      if (e.target.value === 'custom') { st.custom = st.custom || CC.clonePal(pal); st.theme = 'custom'; }
+      else { st.theme = e.target.value; st.accent = CC.THEMES[st.theme].accent; }
+      live(); refreshSheet();
+    } }, [...CC.TEMPLATES.map((t) => h('option', { value: t.id, text: t.name, selected: st.theme === t.id })), h('option', { value: 'custom', text: '✎ Mi estilo personalizado', selected: !!custom })]);
+
+    const colorField = (label, key, idx) => {
+      const get = () => (idx == null ? st.custom[key] : st.custom.g[idx]);
+      const inp = h('input', { type: 'color', value: get() || '#888888', 'aria-label': label, oninput: (e) => { if (idx == null) st.custom[key] = e.target.value; else st.custom.g[idx] = e.target.value; live(); } });
+      return h('label', { class: 'cfield' }, h('span', { text: label }), inp);
+    };
+    const editor = custom
+      ? h('div', {},
+        seg([['dark', 'Oscuro'], ['light', 'Claro']], st.custom.mode, (v) => { st.custom.mode = v; st.custom.text = v === 'light' ? '#1b1b1f' : '#f4f4f6'; live(); refreshSheet(); }, 'Modo'),
+        h('div', { class: 'colorgrid' }, colorField('Fondo', 'base'), colorField('Tarjetas', 'surface'), colorField('Brillo 1', 'g', 0), colorField('Brillo 2', 'g', 1), colorField('Brillo 3', 'g', 2), colorField('Texto', 'text')),
+        h('div', { class: 'row wrap' },
+          h('label', { class: 'cfield grow' }, h('span', { text: st.custom.border ? 'Borde' : 'Borde (automático)' }),
+            h('input', { type: 'color', value: st.custom.border || '#888888', 'aria-label': 'Color de borde', oninput: (e) => { st.custom.border = e.target.value; live(); }, onchange: refreshSheet })),
+          st.custom.border ? h('button', { class: 'btn ghost', type: 'button', text: 'Borde automático', onclick: () => { st.custom.border = ''; live(); refreshSheet(); } }) : null))
+      : h('button', { class: 'btn', type: 'button', text: '✎ Crear mi propio estilo a partir de esta paleta', onclick: () => { st.custom = CC.clonePal(pal); st.theme = 'custom'; live(); refreshSheet(); } });
+
     return h('div', {},
-      sec('Tema', h('div', { class: 'themes' }, Object.entries(CC.THEMES).map(([k, t]) =>
-        h('button', { type: 'button', class: 'theme' + (st.theme === k ? ' on' : ''), 'aria-pressed': String(st.theme === k), onclick: () => set('theme', k) },
-          h('span', { class: 'sw', style: `background:linear-gradient(135deg, ${t.sw[0]}, ${t.sw[1]}), ${t.meta}` }), h('span', { text: t.name }))))),
-      sec('Color de acento', h('div', { class: 'swatches' },
-        CC.ACCENTS.map((c) => h('button', { type: 'button', class: 'swatch', 'aria-label': c, 'aria-pressed': String(st.accent === c), style: `background:${c}`, onclick: () => set('accent', c) })),
-        h('label', { class: 'custom-color', title: 'Color personalizado' }, h('input', { type: 'color', value: st.accent, 'aria-label': 'Color personalizado', onchange: (e) => set('accent', e.target.value) }), h('span', { text: '＋' })))),
+      sec('Paleta de colores', paletteSel, h('p', { class: 'muted small', text: 'Cambia fondo, tarjetas, bordes y sombras. Para plantillas completas usa la pestaña Plantillas.' })),
+      sec('Color de acento (botones, anillos y resaltados)', h('div', { class: 'swatches' },
+        CC.ACCENTS.map((c) => h('button', { type: 'button', class: 'swatch', 'aria-label': c, 'aria-pressed': String(st.accent.toLowerCase() === c), style: `background:${c}`, onclick: () => set('accent', c) })),
+        h('label', { class: 'custom-color', title: 'Cualquier color' }, h('input', { type: 'color', value: st.accent, 'aria-label': 'Color de acento libre', oninput: (e) => { st.accent = e.target.value; live(); }, onchange: refreshSheet }), h('span', { text: '＋' })),
+        h('span', { class: 'hexval', text: st.accent }))),
+      sec('Mi estilo (colores propios)', editor,
+        h('div', { class: 'stack' }, h('button', { class: 'btn primary', type: 'button', text: '💾 Guardar como mi plantilla', onclick: saveTemplate }))),
+      sec('Estilo de tarjetas', seg([['glass', 'Cristal'], ['solid', 'Sólido']], st.cards, (v) => set('cards', v), 'Estilo')),
+      sec('Esquinas', seg(Object.entries(CC.RADII).map(([k, v]) => [k, v[0]]), st.radius, (v) => set('radius', v), 'Esquinas')),
+      sec('Tipografía', seg(Object.entries(CC.FONTS).map(([k, v]) => [k, v[0]]), st.font, (v) => set('font', v), 'Tipografía')),
       sec('Densidad de espacio', seg([['compact', 'Compacta'], ['comfortable', 'Cómoda'], ['spacious', 'Amplia']], st.density, (v) => set('density', v), 'Densidad')),
       sec('Columnas (en pantallas grandes)', seg([['auto', 'Auto'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']], st.cols, (v) => set('cols', v), 'Columnas'),
         h('p', { class: 'muted small', text: 'En iPad y celular el diseño se adapta solo a menos columnas.' })),
-      sec('Estilo de tarjetas', seg([['glass', 'Cristal'], ['solid', 'Sólido']], st.cards, (v) => set('cards', v), 'Estilo')),
       sec('Tu nombre (para el saludo)', h('input', { type: 'text', value: st.name, maxlength: 30, placeholder: 'Opcional', 'aria-label': 'Nombre', oninput: (e) => { st.name = e.target.value.trim(); CC.save(); } })),
       sec('Zona horaria', h('select', { 'aria-label': 'Zona horaria', onchange: (e) => set('tz', e.target.value) }, CC.TZ.map(([v, l]) => h('option', { value: v, text: l, selected: st.tz === v }))),
         h('p', { class: 'muted small', text: 'Define el saludo, la fecha y el cambio de día/mes. Por defecto usa la hora de tu dispositivo.' })),
       sec('Moneda de gastos', h('select', { 'aria-label': 'Moneda', onchange: (e) => set('currency', e.target.value) }, CC.CURRENCIES.map((c) => h('option', { value: c, text: c, selected: st.currency === c })))));
+  }
+
+  function saveTemplate() {
+    const st = CC.state.settings;
+    if (st.saved.length >= 12) return toast('Máximo 12 plantillas propias. Elimina alguna primero.');
+    CC.form({
+      title: 'Guardar como mi plantilla',
+      fields: [
+        { key: 'name', label: 'Nombre', value: 'Mi estilo', max: 30, required: true },
+        { key: 'layout', label: 'Qué guardar', type: 'select', value: 'no', options: [['no', 'Solo el estilo'], ['yes', 'Estilo + mis secciones visibles actuales']] },
+      ],
+      onSubmit(v) {
+        const t = {
+          id: uid(), name: v.name.trim() || 'Mi estilo', pal: CC.clonePal(CC.palette()), accent: st.accent, cards: st.cards, density: st.density, radius: st.radius, font: st.font,
+          layout: v.layout === 'yes' ? CC.state.layout.filter((l) => !l.hidden).map((l) => l.type) : [],
+        };
+        st.saved.push(t); st.template = t.id; CC.save(); tab = 'templates'; refreshSheet(true);
+        toast('💾 Plantilla guardada');
+      },
+    });
   }
 
   function panelData() {
@@ -313,6 +438,15 @@
   });
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    // Si una versión nueva toma el control (nuevas plantillas/estilos), recarga una vez para usarla
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      reloading = true; CC.flush(); location.reload();
+    });
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then((reg) => {
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {}));
   }
 })();
