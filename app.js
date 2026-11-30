@@ -607,6 +607,10 @@
     if (typing) notes.value = state.notes;
   });
 
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+
   renderAll();
   tickClock();
   setInterval(tickClock, 1000);
