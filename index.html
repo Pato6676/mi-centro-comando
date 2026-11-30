@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07080d">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Centro">
+  <meta name="description" content="Mi Centro de Comando: dashboard personal con accesos rápidos, tareas, notas, pomodoro y gastos. 100% local.">
+  <title>Mi Centro de Comando</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%230a84ff'/%3E%3Cpath d='M28 52l16 16 28-34' fill='none' stroke='white' stroke-width='10' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="bg" aria-hidden="true"></div>
+
+  <main class="wrap">
+
+    <!-- ========== HERO ========== -->
+    <header class="card hero">
+      <div class="hero-text">
+        <p id="greeting" class="greeting">Hola</p>
+        <p id="date" class="date"></p>
+        <p id="quote" class="quote"></p>
+      </div>
+      <div class="clock" role="timer" aria-label="Hora actual">
+        <span id="hm">--:--</span><span id="sec">--</span>
+      </div>
+    </header>
+
+    <!-- ========== ACCESOS RÁPIDOS ========== -->
+    <section class="card" aria-labelledby="h-links">
+      <div class="card-head">
+        <h2 id="h-links">Accesos rápidos</h2>
+        <button id="editLinks" class="btn ghost" type="button" aria-pressed="false">Editar</button>
+      </div>
+      <div id="links" class="links"></div>
+    </section>
+
+    <div class="grid">
+
+      <!-- ========== TAREAS ========== -->
+      <section class="card" aria-labelledby="h-tasks">
+        <div class="card-head">
+          <h2 id="h-tasks">Tareas de hoy</h2>
+          <span id="taskCount" class="pill"></span>
+        </div>
+        <div class="progress" aria-hidden="true"><div id="taskBar" class="progress-bar"></div></div>
+        <p id="taskProgressText" class="muted small progress-text">Sin tareas todavía</p>
+        <form id="taskForm" class="row" autocomplete="off">
+          <input id="taskText" type="text" placeholder="Nueva tarea…" maxlength="140" required aria-label="Nueva tarea">
+          <select id="taskCat" aria-label="Categoría">
+            <option>Universidad</option>
+            <option>Trabajo</option>
+            <option>Proyectos</option>
+            <option>Casa</option>
+          </select>
+          <button class="btn primary" type="submit" aria-label="Agregar tarea">+</button>
+        </form>
+        <ul id="taskList" class="list"></ul>
+      </section>
+
+      <!-- ========== POMODORO ========== -->
+      <section class="card pomo" id="pomo" data-mode="focus" aria-labelledby="h-pomo">
+        <div class="card-head">
+          <h2 id="h-pomo">Pomodoro</h2>
+          <button id="pmSound" class="btn ghost icon" type="button" aria-label="Sonido activado" title="Sonido">🔔</button>
+        </div>
+        <div class="seg" role="tablist" aria-label="Modo">
+          <button id="pmFocus" type="button" role="tab" class="on">Enfoque 25</button>
+          <button id="pmBreak" type="button" role="tab">Descanso 5</button>
+        </div>
+        <div class="ring">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-bg" cx="60" cy="60" r="54"/>
+            <circle id="ringFg" class="ring-fg" cx="60" cy="60" r="54"/>
+          </svg>
+          <div class="ring-center">
+            <div id="pmTime" class="pm-time">25:00</div>
+            <div id="pmLabel" class="muted small">Hora de enfocarse</div>
+          </div>
+        </div>
+        <div class="row center">
+          <button id="pmStart" class="btn primary wide" type="button">Iniciar</button>
+          <button id="pmReset" class="btn" type="button">Reiniciar</button>
+        </div>
+        <p id="pmCount" class="muted small center-text">Bloques completados hoy: 0</p>
+      </section>
+
+      <!-- ========== NOTAS ========== -->
+      <section class="card" aria-labelledby="h-notes">
+        <div class="card-head">
+          <h2 id="h-notes">Notas rápidas</h2>
+          <span id="noteStatus" class="muted small">Autoguardado</span>
+        </div>
+        <textarea id="notes" placeholder="Escribe aquí… se guarda solo." spellcheck="true" aria-label="Notas rápidas"></textarea>
+        <div class="row end">
+          <button id="notesClear" class="btn ghost" type="button">Borrar</button>
+          <button id="notesCopy" class="btn primary" type="button">Copiar texto</button>
+        </div>
+      </section>
+
+      <!-- ========== GASTOS ========== -->
+      <section class="card" aria-labelledby="h-exp">
+        <div class="card-head">
+          <h2 id="h-exp">Gastos (MXN)</h2>
+        </div>
+        <div class="totals">
+          <div><span class="muted small">Hoy</span><strong id="expToday">$0.00</strong></div>
+          <div><span class="muted small">Esta semana</span><strong id="expWeek">$0.00</strong></div>
+        </div>
+        <form id="expForm" class="row" autocomplete="off">
+          <input id="expAmount" type="text" inputmode="decimal" placeholder="$ Monto" required aria-label="Monto en pesos" class="amount">
+          <input id="expConcept" type="text" placeholder="Concepto" maxlength="60" aria-label="Concepto">
+          <button class="btn primary" type="submit" aria-label="Agregar gasto">+</button>
+        </form>
+        <ul id="expList" class="list scroll"></ul>
+      </section>
+
+      <!-- ========== RECORDATORIOS DEL MES ========== -->
+      <section class="card" aria-labelledby="h-month">
+        <div class="card-head">
+          <h2 id="h-month">Recordatorios del mes</h2>
+          <button id="monthReset" class="btn ghost" type="button">Reiniciar mes</button>
+        </div>
+        <p id="monthLabel" class="muted small progress-text"></p>
+        <ul id="monthList" class="list"></ul>
+        <form id="monthForm" class="row" autocomplete="off">
+          <input id="monthText" type="text" placeholder="Agregar recordatorio…" maxlength="60" aria-label="Nuevo recordatorio mensual" required>
+          <button class="btn primary" type="submit" aria-label="Agregar recordatorio">+</button>
+        </form>
+      </section>
+
+      <!-- ========== RESPALDO ========== -->
+      <section class="card" aria-labelledby="h-backup">
+        <div class="card-head">
+          <h2 id="h-backup">Respaldo</h2>
+        </div>
+        <p class="muted small">Tus datos viven solo en este navegador. Exporta un archivo JSON e impórtalo en tu otro dispositivo para sincronizar.</p>
+        <div class="row">
+          <button id="exportBtn" class="btn primary grow" type="button">Exportar JSON</button>
+          <button id="importBtn" class="btn grow" type="button">Importar JSON</button>
+        </div>
+        <input id="importFile" type="file" accept="application/json,.json" hidden>
+        <p id="lastBackup" class="muted small">Aún sin respaldos</p>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- ========== DIÁLOGO DE ENLACES ========== -->
+  <dialog id="linkDialog" aria-labelledby="linkDialogTitle">
+    <form id="linkForm" autocomplete="off">
+      <h3 id="linkDialogTitle">Nuevo acceso</h3>
+      <label>Nombre
+        <input id="lkName" type="text" maxlength="30" required>
+      </label>
+      <label>Dirección (URL)
+        <input id="lkUrl" type="text" inputmode="url" placeholder="https://…" maxlength="500">
+      </label>
+      <label>Icono (emoji)
+        <input id="lkIcon" type="text" maxlength="4" placeholder="🔗">
+      </label>
+      <fieldset>
+        <legend>Color</legend>
+        <div id="lkColors" class="swatches"></div>
+      </fieldset>
+      <p id="lkError" class="error" role="alert" hidden></p>
+      <div class="row end">
+        <button id="lkDelete" class="btn danger" type="button" hidden>Eliminar</button>
+        <span class="grow"></span>
+        <button id="lkCancel" class="btn" type="button">Cancelar</button>
+        <button class="btn primary" type="submit">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
