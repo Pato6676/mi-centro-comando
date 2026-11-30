@@ -1,617 +1,318 @@
+/* =========================================================================
+ *  Shell: tablero, organizador, gestor de secciones/apariencia/datos y arranque
+ * ========================================================================= */
 (() => {
   'use strict';
+  const { $, h, uid, s: S, arr, isObj, toast } = CC;
+  const FIRST_RUN = ['hero', 'links', 'tasks', 'timer', 'notes', 'monthly', 'expenses'];
+  const SIZES = [[1, 'Normal'], [2, 'Ancho'], [3, 'Completo']];
 
-  /* =====================================================================
-   *  Utilidades
-   * ===================================================================== */
-  const KEY = 'centroComando.v1';
-  const $ = (s) => document.querySelector(s);
-  const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
-  const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
-
-  /** Crea elementos sin innerHTML (evita inyección de HTML). */
-  function h(tag, attrs, ...kids) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v == null || v === false) continue;
-      if (k === 'class') e.className = v;
-      else if (k === 'text') e.textContent = v;
-      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-      else e.setAttribute(k, v === true ? '' : v);
-    }
-    for (const c of kids.flat()) if (c != null) e.append(c);
-    return e;
+  /* ---------- Estado inicial y migración desde la versión 1 ---------- */
+  function firstRun() {
+    const st = CC.blank();
+    FIRST_RUN.forEach((t) => CC.addInst(st, t));
+    return st;
   }
 
-  const pad = (n) => String(n).padStart(2, '0');
-  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const today = () => ymd(new Date());
-  const monthKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
-  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-  const mxn = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
+  CC.migrateV1 = (raw) => {
+    if (!isObj(raw) || !(Array.isArray(raw.links) || Array.isArray(raw.tasks) || typeof raw.notes === 'string')) return null;
+    const st = firstRun();
+    const data = (t) => st.data[st.layout.find((l) => l.type === t).id];
+    const dflt = { Universidad: 'c1', Trabajo: 'c2', Proyectos: 'c3', Casa: 'c4' };
+    if (Array.isArray(raw.links)) data('links').items = arr(raw.links).map((l) => ({ name: l.name, url: l.url, img: '' }));
+    if (Array.isArray(raw.tasks)) data('tasks').items = arr(raw.tasks).map((t) => ({ text: t.text, cat: dflt[t.cat] || '', done: t.done, date: t.date }));
+    if (typeof raw.notes === 'string') data('notes').text = raw.notes;
+    if (Array.isArray(raw.expenses)) data('expenses').items = arr(raw.expenses);
+    if (isObj(raw.monthly)) Object.assign(data('monthly'), raw.monthly);
+    for (const l of st.layout) st.data[l.id] = CC.types[l.type].normalize(st.data[l.id]);
+    return st;
+  };
 
-  function weekStart(d = new Date()) {         // lunes de la semana actual
-    const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-    x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
-    return ymd(x);
-  }
-
-  let toastTimer;
-  function toast(msg) {
-    const t = $('#toast');
-    t.textContent = msg;
-    t.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
-  }
-
-  /* =====================================================================
-   *  Estado y persistencia (localStorage)
-   * ===================================================================== */
-  const COLORS = ['#0a84ff', '#30d158', '#ff9f0a', '#ff453a', '#bf5af2', '#64d2ff', '#ffd60a', '#ff6482'];
-  const CATS = ['Universidad', 'Trabajo', 'Proyectos', 'Casa'];
-
-  function defaults() {
-    return {
-      version: 1,
-      links: [
-        { id: uid(), name: 'GitHub', url: 'https://github.com', icon: '🐙', color: '#3a3a3c' },
-        { id: uid(), name: 'Claude', url: 'https://claude.ai', icon: '✨', color: '#d97757' },
-        { id: uid(), name: 'freeCodeCamp', url: 'https://www.freecodecamp.org', icon: '🔥', color: '#0a0a23' },
-        { id: uid(), name: 'Portal Universitario', url: '', icon: '🎓', color: '#0a84ff' },
-        { id: uid(), name: 'Playdoit', url: 'https://www.playdoit.mx', icon: '🎮', color: '#bf5af2' },
-        { id: uid(), name: 'YouTube', url: 'https://www.youtube.com', icon: '▶️', color: '#ff453a' },
-      ],
-      tasks: [],
-      notes: '',
-      expenses: [],
-      monthly: {
-        month: monthKey(),
-        items: ['Internet', 'Luz', 'Plan Celular', 'Croquetas / Antipulgas'].map((name) => ({ id: uid(), name, done: false })),
-      },
-      pomo: { date: today(), count: 0, sound: true },
-      lastExport: '',
-    };
-  }
-
-  /** Devuelve una URL http(s) válida, '' si está vacía o null si es inválida. */
-  function cleanUrl(u) {
-    u = String(u || '').trim();
-    if (!u) return '';
-    if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u;
-    try {
-      const x = new URL(u);
-      return /^https?:$/.test(x.protocol) ? x.href : null;
-    } catch { return null; }
-  }
-
-  /** Valida cualquier objeto (de localStorage o importado) y lo convierte en un estado seguro. */
-  function normalize(raw) {
-    const s = defaults();
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return s;
-    const isArr = Array.isArray;
-
-    if (isArr(raw.links)) {
-      s.links = raw.links.filter((l) => l && typeof l.name === 'string' && l.name.trim()).slice(0, 60).map((l, i) => ({
-        id: str(l.id, 20) || uid(),
-        name: str(l.name, 30),
-        url: cleanUrl(str(l.url, 500)) || '',
-        icon: str(l.icon, 8) || '🔗',
-        color: /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : COLORS[i % COLORS.length],
-      }));
-    }
-    if (isArr(raw.tasks)) {
-      s.tasks = raw.tasks.filter((t) => t && typeof t.text === 'string' && t.text.trim()).slice(0, 500).map((t) => ({
-        id: str(t.id, 20) || uid(),
-        text: str(t.text, 140),
-        cat: CATS.includes(t.cat) ? t.cat : 'Proyectos',
-        done: !!t.done,
-        date: /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? t.date : today(),
-      }));
-    } else s.tasks = [];
-    if (typeof raw.notes === 'string') s.notes = raw.notes.slice(0, 200000); else s.notes = '';
-    if (isArr(raw.expenses)) {
-      s.expenses = raw.expenses.filter((x) => x && Number.isFinite(+x.amount) && +x.amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(x.date))
-        .slice(0, 20000).map((x) => ({
-          id: str(x.id, 20) || uid(),
-          amount: Math.round(+x.amount * 100) / 100,
-          concept: str(x.concept, 60),
-          date: x.date,
-        }));
-    } else s.expenses = [];
-    if (raw.monthly && typeof raw.monthly === 'object') {
-      if (/^\d{4}-\d{2}$/.test(raw.monthly.month)) s.monthly.month = raw.monthly.month;
-      if (isArr(raw.monthly.items)) {
-        s.monthly.items = raw.monthly.items.filter((i) => i && typeof i.name === 'string' && i.name.trim()).slice(0, 60)
-          .map((i) => ({ id: str(i.id, 20) || uid(), name: str(i.name, 60), done: !!i.done }));
-      }
-    }
-    if (raw.pomo && typeof raw.pomo === 'object') {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(raw.pomo.date)) s.pomo.date = raw.pomo.date;
-      s.pomo.count = Number.isInteger(raw.pomo.count) && raw.pomo.count >= 0 ? raw.pomo.count : 0;
-      s.pomo.sound = raw.pomo.sound !== false;
-    }
-    s.lastExport = str(raw.lastExport, 40);
-    return s;
-  }
-
-  let storageOK = true;
   function load() {
     try {
-      const txt = localStorage.getItem(KEY);
-      return normalize(txt ? JSON.parse(txt) : null);
-    } catch { storageOK = false; return normalize(null); }
+      const cur = localStorage.getItem(CC.KEY);
+      if (cur) { const st = CC.normalize(JSON.parse(cur)); if (st) return st; }
+      const old = localStorage.getItem(CC.OLD_KEY);
+      if (old) { const st = CC.migrateV1(JSON.parse(old)); if (st) return st; }
+    } catch { /* datos corruptos o sin acceso: empezar limpio */ }
+    return firstRun();
   }
-  let warned = false;
-  function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(state)); storageOK = true; }
-    catch {
-      storageOK = false;
-      if (!warned) { warned = true; toast('⚠️ No se puede guardar en este navegador (modo privado o lleno)'); }
+
+  /* ---------- Apariencia ---------- */
+  function onAccent(hex) {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    return 0.299 * r + 0.587 * g + 0.114 * b > 165 ? '#111111' : '#ffffff';
+  }
+  function applyAppearance() {
+    const st = CC.state.settings, root = document.documentElement, th = CC.THEMES[st.theme];
+    root.dataset.theme = st.theme; root.dataset.density = st.density; root.dataset.cols = st.cols; root.dataset.cards = st.cards;
+    root.style.setProperty('--accent', st.accent);
+    root.style.setProperty('--on-accent', onAccent(st.accent));
+    root.style.colorScheme = th.dark ? 'dark' : 'light';
+    for (const [name, val] of [['theme-color', th.meta], ['color-scheme', th.dark ? 'dark' : 'light']]) {
+      const m = document.querySelector(`meta[name="${name}"]`);
+      if (m) m.setAttribute('content', val);
     }
   }
 
-  let state = load();
+  /* ---------- Tablero ---------- */
+  let live = [], organizing = false, query = '';
+  const board = $('#board');
 
-  /** Mantenimiento diario: pendientes de días previos pasan a hoy; completadas viejas se limpian. */
-  function rollover() {
-    const t = today();
-    let changed = false;
-    state.tasks = state.tasks.filter((x) => {
-      if (x.date >= t) return true;
-      changed = true;
-      if (x.done) return false;
-      x.date = t;
-      return true;
-    });
-    if (state.pomo.date !== t) { state.pomo.date = t; state.pomo.count = 0; changed = true; }
-    return changed;
+  function commit() { CC.save(); renderBoard(); refreshSheet(); }
+  function idx(id) { return CC.state.layout.findIndex((l) => l.id === id); }
+  function move(id, dir, onlyVisible) {
+    const L = CC.state.layout;
+    let i = idx(id), j = i + dir;
+    while (onlyVisible && L[j] && L[j].hidden) j += dir;
+    if (!L[j]) return;
+    [L[i], L[j]] = [L[j], L[i]];
+    commit();
   }
-  if (rollover()) save();
-
-  /* =====================================================================
-   *  Saludo, reloj, fecha y frase
-   * ===================================================================== */
-  const QUOTES = [
-    'Un paso pequeño hoy vale más que un plan perfecto mañana.',
-    'La constancia le gana al talento cuando el talento no es constante.',
-    'Hazlo simple, hazlo hoy, mejóralo después.',
-    'No tienes que ver toda la escalera, solo da el primer escalón.',
-    'Lo que haces cada día importa más que lo que haces de vez en cuando.',
-    'Aprender es el único lujo que nadie te puede quitar.',
-    'Enfócate en el progreso, no en la perfección.',
-    'Cada línea de código es una oportunidad de aprender algo nuevo.',
-    'Descansar también es parte del trabajo.',
-    'Tu yo del futuro te agradecerá lo que hagas hoy.',
-    'Empieza donde estás, usa lo que tienes, haz lo que puedas.',
-    'Los grandes proyectos son muchas tareas pequeñas terminadas.',
-    'Hoy es un buen día para avanzar un poco más.',
-    'La disciplina es elegir lo que quieres más sobre lo que quieres ahora.',
-  ];
-
-  function greetingFor(hour) {
-    if (hour >= 5 && hour < 12) return '☀️ Buenos días';
-    if (hour >= 12 && hour < 19) return '🌤️ Buenas tardes';
-    return '🌙 Buenas noches';
+  const get = (id) => CC.state.layout[idx(id)];
+  const hide = (id) => { const l = get(id); l.hidden = !l.hidden; commit(); };
+  function remove(id) {
+    const l = get(id), t = CC.types[l.type];
+    if (!confirm(`¿Quitar "${l.title || t.name}" y borrar sus datos?\n\nSi solo quieres esconderla, usa “ocultar”.`)) return;
+    CC.state.layout.splice(idx(id), 1);
+    delete CC.state.data[id];
+    commit();
   }
-
-  let lastDay = '';
-  function tickClock() {
-    const d = new Date();
-    $('#hm').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    $('#sec').textContent = pad(d.getSeconds());
-    const day = ymd(d);
-    if (day !== lastDay) {                        // primer pintado y cambio de día
-      const first = lastDay === '';
-      lastDay = day;
-      $('#date').textContent = cap(d.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
-      const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5);
-      $('#quote').textContent = `“${QUOTES[doy % QUOTES.length]}”`;
-      if (!first && rollover()) { save(); renderTasks(); renderExpenses(); renderPomoCount(); }
-      renderMonthly();
-    }
-    if (d.getSeconds() === 0 || !tickClock.g) $('#greeting').textContent = greetingFor(d.getHours());
-    tickClock.g = true;
-  }
-
-  /* =====================================================================
-   *  Accesos rápidos
-   * ===================================================================== */
-  let editMode = false;
-  let editingId = null;      // null = nuevo
-  let pickedColor = COLORS[0];
-  const linkDialog = $('#linkDialog');
-
-  function renderLinks() {
-    const box = $('#links');
-    box.classList.toggle('editing', editMode);
-    box.replaceChildren(
-      ...state.links.map((l) => {
-        const ico = h('span', { class: 'ico', text: l.icon, style: `background:linear-gradient(145deg, ${l.color}, ${l.color}cc)` });
-        const nm = h('span', { class: 'nm', text: l.name });
-        const open = (e) => {
-          if (editMode || !l.url) { e.preventDefault(); openLinkDialog(l.id, !l.url && !editMode); }
-        };
-        return l.url && !editMode
-          ? h('a', { class: 'tile', href: l.url, target: '_blank', rel: 'noopener noreferrer', title: l.name, onclick: open }, ico, nm)
-          : h('button', { class: 'tile', type: 'button', title: l.name, onclick: open }, ico, nm);
-      }),
-      h('button', { class: 'tile add', type: 'button', 'aria-label': 'Agregar acceso', onclick: () => openLinkDialog(null) },
-        h('span', { class: 'ico', text: '+' }), h('span', { class: 'nm', text: 'Agregar' })),
-    );
-  }
-
-  function renderSwatches() {
-    $('#lkColors').replaceChildren(...COLORS.map((c) => h('button', {
-      type: 'button', class: 'swatch', role: 'radio', 'aria-label': c, 'aria-checked': String(c === pickedColor),
-      style: `background:${c}`, onclick: () => { pickedColor = c; renderSwatches(); },
-    })));
-  }
-
-  function openLinkDialog(id, needsUrl = false) {
-    editingId = id;
-    const l = id ? state.links.find((x) => x.id === id) : null;
-    $('#linkDialogTitle').textContent = l ? 'Editar acceso' : 'Nuevo acceso';
-    $('#lkName').value = l ? l.name : '';
-    $('#lkUrl').value = l ? l.url : '';
-    $('#lkIcon').value = l ? l.icon : '';
-    pickedColor = l ? l.color : COLORS[state.links.length % COLORS.length];
-    $('#lkDelete').hidden = !l;
-    const err = $('#lkError');
-    err.hidden = !needsUrl;
-    err.textContent = needsUrl ? 'Este acceso aún no tiene dirección. Pega aquí el enlace de tu portal.' : '';
-    renderSwatches();
-    linkDialog.showModal();
-    (needsUrl ? $('#lkUrl') : $('#lkName')).focus();
-  }
-
-  $('#linkForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const name = $('#lkName').value.trim();
-    const url = cleanUrl($('#lkUrl').value);
-    const err = $('#lkError');
-    if (!name) return;
-    if (url === null) { err.hidden = false; err.textContent = 'La dirección no es válida. Usa algo como https://ejemplo.com'; return; }
-    const icon = [...$('#lkIcon').value.trim()].slice(0, 2).join('') || '🔗';
-    if (editingId) {
-      Object.assign(state.links.find((x) => x.id === editingId), { name, url, icon, color: pickedColor });
-    } else {
-      state.links.push({ id: uid(), name, url, icon, color: pickedColor });
-    }
-    save(); renderLinks(); linkDialog.close();
-  });
-  $('#lkCancel').addEventListener('click', () => linkDialog.close());
-  $('#lkDelete').addEventListener('click', () => {
-    const l = state.links.find((x) => x.id === editingId);
-    if (l && confirm(`¿Eliminar "${l.name}"?`)) {
-      state.links = state.links.filter((x) => x.id !== editingId);
-      save(); renderLinks(); linkDialog.close();
-    }
-  });
-  linkDialog.addEventListener('click', (e) => { if (e.target === linkDialog) linkDialog.close(); });
-
-  $('#editLinks').addEventListener('click', (e) => {
-    editMode = !editMode;
-    e.currentTarget.setAttribute('aria-pressed', String(editMode));
-    e.currentTarget.textContent = editMode ? 'Listo' : 'Editar';
-    renderLinks();
-  });
-
-  /* =====================================================================
-   *  Tareas
-   * ===================================================================== */
-  function renderTasks() {
-    const t = today();
-    const mine = state.tasks.filter((x) => x.date === t)
-      .sort((a, b) => a.done - b.done || CATS.indexOf(a.cat) - CATS.indexOf(b.cat));
-    const done = mine.filter((x) => x.done).length;
-    const pct = mine.length ? Math.round((done / mine.length) * 100) : 0;
-    $('#taskBar').style.width = pct + '%';
-    $('#taskCount').textContent = `${done}/${mine.length}`;
-    $('#taskProgressText').textContent = mine.length
-      ? (done === mine.length ? `🎉 ¡Todo listo! ${pct}%` : `${pct}% completado · faltan ${mine.length - done}`)
-      : 'Sin tareas todavía';
-    const ul = $('#taskList');
-    ul.dataset.empty = 'Agrega tu primera tarea del día.';
-    ul.replaceChildren(...mine.map((x) => h('li', { class: 'item' + (x.done ? ' done' : '') },
-      h('button', {
-        class: 'check', type: 'button', role: 'checkbox', 'aria-checked': String(x.done), 'aria-label': 'Completada', text: '✓',
-        onclick: () => { x.done = !x.done; save(); renderTasks(); },
-      }),
-      h('span', { class: 'txt', text: x.text }),
-      h('span', { class: `chip cat-${x.cat}`, text: x.cat }),
-      h('button', {
-        class: 'del', type: 'button', 'aria-label': 'Eliminar tarea', text: '✕',
-        onclick: () => { state.tasks = state.tasks.filter((y) => y.id !== x.id); save(); renderTasks(); },
-      }),
-    )));
-  }
-
-  $('#taskForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const text = $('#taskText').value.trim();
-    if (!text) return;
-    state.tasks.push({ id: uid(), text, cat: $('#taskCat').value, done: false, date: today() });
-    $('#taskText').value = '';
-    save(); renderTasks();
-    $('#taskText').focus();
-  });
-
-  /* =====================================================================
-   *  Notas rápidas
-   * ===================================================================== */
-  const notes = $('#notes');
-  function renderNotes() { notes.value = state.notes; }
-  notes.addEventListener('input', () => {
-    state.notes = notes.value;
-    save();
-    const d = new Date();
-    $('#noteStatus').textContent = storageOK ? `Guardado ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` : 'No se pudo guardar';
-  });
-
-  async function copyText(text) {
-    try { await navigator.clipboard.writeText(text); return true; } catch { /* fallback */ }
-    try {
-      const ta = h('textarea', { style: 'position:fixed;opacity:0;top:0;left:0' });
-      ta.value = text;
-      document.body.append(ta);
-      ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
-      const ok = document.execCommand('copy');
-      ta.remove();
-      return ok;
-    } catch { return false; }
-  }
-  $('#notesCopy').addEventListener('click', async () => {
-    if (!notes.value) return toast('No hay nada que copiar');
-    toast((await copyText(notes.value)) ? '📋 Texto copiado' : 'No se pudo copiar. Selecciónalo manualmente');
-  });
-  $('#notesClear').addEventListener('click', () => {
-    if (!notes.value || !confirm('¿Borrar todas las notas?')) return;
-    notes.value = ''; notes.dispatchEvent(new Event('input')); notes.focus();
-  });
-
-  /* =====================================================================
-   *  Gastos (MXN)
-   * ===================================================================== */
-  const sumCents = (arr) => arr.reduce((a, x) => a + Math.round(x.amount * 100), 0) / 100;
-  const DAYS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
-
-  function renderExpenses() {
-    const t = today(), ws = weekStart();
-    const week = state.expenses.filter((x) => x.date >= ws && x.date <= t);
-    $('#expToday').textContent = mxn.format(sumCents(week.filter((x) => x.date === t)));
-    $('#expWeek').textContent = mxn.format(sumCents(week));
-    const ul = $('#expList');
-    ul.dataset.empty = 'Sin gastos esta semana.';
-    ul.replaceChildren(...week.slice().reverse().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).map((x) => {
-      const [y, m, d] = x.date.split('-').map(Number);
-      const label = x.date === t ? 'Hoy' : `${DAYS[new Date(y, m - 1, d).getDay()]} ${d}`;
-      return h('li', { class: 'item' },
-        h('span', { class: 'txt' }, x.concept || 'Gasto', h('div', { class: 'day', text: label })),
-        h('span', { class: 'amt', text: mxn.format(x.amount) }),
-        h('button', {
-          class: 'del', type: 'button', 'aria-label': 'Eliminar gasto', text: '✕',
-          onclick: () => { state.expenses = state.expenses.filter((y2) => y2.id !== x.id); save(); renderExpenses(); },
-        }));
-    }));
-  }
-
-  $('#expForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const raw = $('#expAmount').value.replace(/[$\s]/g, '').replace(/,/g, '.');
-    const amount = Math.round(parseFloat(raw) * 100) / 100;
-    if (!Number.isFinite(amount) || amount <= 0 || amount > 9999999) { toast('Escribe un monto válido, ej. 85.50'); $('#expAmount').focus(); return; }
-    state.expenses.push({ id: uid(), amount, concept: $('#expConcept').value.trim(), date: today() });
-    $('#expAmount').value = ''; $('#expConcept').value = '';
-    save(); renderExpenses();
-    $('#expAmount').focus();
-  });
-
-  /* =====================================================================
-   *  Checklist mensual
-   * ===================================================================== */
-  function renderMonthly() {
-    const m = state.monthly;
-    const [y, mo] = m.month.split('-').map(Number);
-    const label = cap(new Date(y, mo - 1, 1).toLocaleDateString('es-MX', { month: 'long', year: 'numeric' }));
-    const stale = m.month !== monthKey();
-    const done = m.items.filter((i) => i.done).length;
-    const p = $('#monthLabel');
-    p.textContent = stale
-      ? `📅 Es un mes nuevo. Esta lista es de ${label}: toca “Reiniciar mes”.`
-      : `${label} · ${done} de ${m.items.length} pagados`;
-    $('#monthReset').classList.toggle('primary', stale);
-    $('#monthReset').classList.toggle('ghost', !stale);
-    const ul = $('#monthList');
-    ul.dataset.empty = 'Agrega tus pagos o pendientes del mes.';
-    ul.replaceChildren(...m.items.map((i) => h('li', { class: 'item' + (i.done ? ' done' : '') },
-      h('button', {
-        class: 'check', type: 'button', role: 'checkbox', 'aria-checked': String(i.done), 'aria-label': 'Hecho', text: '✓',
-        onclick: () => { i.done = !i.done; save(); renderMonthly(); },
-      }),
-      h('span', { class: 'txt', text: i.name }),
-      h('button', {
-        class: 'del', type: 'button', 'aria-label': 'Eliminar recordatorio', text: '✕',
-        onclick: () => { m.items = m.items.filter((z) => z.id !== i.id); save(); renderMonthly(); },
-      }))));
-  }
-  $('#monthReset').addEventListener('click', () => {
-    state.monthly.items.forEach((i) => { i.done = false; });
-    state.monthly.month = monthKey();
-    save(); renderMonthly(); toast('🔄 Mes reiniciado');
-  });
-  $('#monthForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const name = $('#monthText').value.trim();
-    if (!name) return;
-    state.monthly.items.push({ id: uid(), name, done: false });
-    $('#monthText').value = '';
-    save(); renderMonthly();
-  });
-
-  /* =====================================================================
-   *  Pomodoro + sonido suave (Web Audio API)
-   * ===================================================================== */
-  const DUR = { focus: 25 * 60e3, break: 5 * 60e3 };
-  const CIRC = 2 * Math.PI * 54;
-  const pm = { mode: 'focus', left: DUR.focus, running: false, endAt: 0, timer: null };
-  const baseTitle = document.title;
-  let audioCtx = null;
-
-  function getAudio() {
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      audioCtx = audioCtx || new AC();
-      if (audioCtx.state === 'suspended') audioCtx.resume();
-      return audioCtx;
-    } catch { return null; }
-  }
-
-  /** Campanita suave: tres notas senoidales con envolvente exponencial. */
-  function chime(kind) {
-    if (!state.pomo.sound) return;
-    const ctx = getAudio();
-    if (!ctx) return;
-    const notes = kind === 'break' ? [783.99, 659.25, 523.25] : [523.25, 659.25, 783.99, 1046.5];
-    const t0 = ctx.currentTime + 0.05;
-    notes.forEach((f, i) => {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      const t = t0 + i * 0.3;
-      o.type = 'sine';
-      o.frequency.value = f;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.16, t + 0.04);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
-      o.connect(g); g.connect(ctx.destination);
-      o.start(t); o.stop(t + 1.6);
+  function rename(id) {
+    const l = get(id), t = CC.types[l.type];
+    CC.form({
+      title: 'Renombrar sección',
+      fields: [{ key: 'title', label: 'Nombre', value: l.title || t.name, max: 40, required: true, hint: 'Deja el nombre original para restaurarlo.' }],
+      onSubmit(v) { const n = v.title.trim(); l.title = n === t.name ? '' : n; commit(); },
     });
   }
+  function setSize(id, n) { get(id).size = n; commit(); }
+  const cycleSize = (id) => setSize(id, (get(id).size % 3) + 1);
 
-  function renderPomoCount() { $('#pmCount').textContent = `Bloques de enfoque completados hoy: ${state.pomo.count}`; }
-
-  function renderPomo() {
-    const secs = Math.ceil(pm.left / 1000);
-    const txt = `${pad(Math.floor(secs / 60))}:${pad(secs % 60)}`;
-    $('#pmTime').textContent = txt;
-    $('#pomo').dataset.mode = pm.mode;
-    $('#ringFg').style.strokeDashoffset = String(CIRC * (1 - pm.left / DUR[pm.mode]));
-    $('#pmFocus').classList.toggle('on', pm.mode === 'focus');
-    $('#pmBreak').classList.toggle('on', pm.mode === 'break');
-    $('#pmFocus').setAttribute('aria-selected', String(pm.mode === 'focus'));
-    $('#pmBreak').setAttribute('aria-selected', String(pm.mode === 'break'));
-    $('#pmLabel').textContent = pm.mode === 'focus' ? (pm.running ? 'Enfocado… 🎧' : 'Hora de enfocarse') : (pm.running ? 'Descansando… ☕' : 'Toca descansar');
-    $('#pmStart').textContent = pm.running ? 'Pausar' : (pm.left < DUR[pm.mode] ? 'Continuar' : 'Iniciar');
-    $('#pmSound').textContent = state.pomo.sound ? '🔔' : '🔕';
-    $('#pmSound').setAttribute('aria-label', state.pomo.sound ? 'Sonido activado' : 'Sonido desactivado');
-    document.title = pm.running ? `${txt} · ${pm.mode === 'focus' ? 'Enfoque' : 'Descanso'}` : baseTitle;
+  function ctrlBar(inst) {
+    const b = (text, label, fn, cls) => h('button', { type: 'button', class: 'cbtn ' + (cls || ''), 'aria-label': label, title: label, text, onclick: fn });
+    return h('div', { class: 'ctrl' },
+      b('←', 'Mover antes', () => move(inst.id, -1, true)), b('→', 'Mover después', () => move(inst.id, 1, true)),
+      b('↔', 'Cambiar ancho', () => cycleSize(inst.id)), b('✎', 'Renombrar', () => rename(inst.id)),
+      b('🙈', 'Ocultar', () => hide(inst.id)), b('🗑', 'Quitar', () => remove(inst.id), 'danger'));
   }
 
-  function pmPause() {
-    if (!pm.running) return;
-    pm.left = Math.max(0, pm.endAt - Date.now());
-    clearInterval(pm.timer);
-    pm.running = false;
-  }
-  function pmStart() {
-    getAudio();                               // desbloquea el audio con un gesto del usuario (iOS)
-    pm.running = true;
-    pm.endAt = Date.now() + pm.left;
-    pm.timer = setInterval(pmTick, 250);
-    renderPomo();
-  }
-  function pmSetMode(mode) {
-    pmPause();
-    pm.mode = mode;
-    pm.left = DUR[mode];
-    renderPomo();
-  }
-  function pmTick() {
-    pm.left = pm.endAt - Date.now();
-    if (pm.left > 0) return renderPomo();
-    const finished = pm.mode;
-    pmPause();
-    chime(finished);
-    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-    if (finished === 'focus') { state.pomo.count++; save(); renderPomoCount(); }
-    toast(finished === 'focus' ? '✅ ¡Bloque terminado! Toca descansar' : '☕ Descanso terminado. ¡A enfocarse!');
-    pmSetMode(finished === 'focus' ? 'break' : 'focus');
-  }
-
-  $('#pmStart').addEventListener('click', () => { pm.running ? (pmPause(), renderPomo()) : pmStart(); });
-  $('#pmReset').addEventListener('click', () => pmSetMode(pm.mode));
-  $('#pmFocus').addEventListener('click', () => pmSetMode('focus'));
-  $('#pmBreak').addEventListener('click', () => pmSetMode('break'));
-  $('#pmSound').addEventListener('click', () => {
-    state.pomo.sound = !state.pomo.sound;
-    save(); renderPomo();
-    if (state.pomo.sound) chime('break');
-  });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && pm.running) pmTick(); });
-
-  /* =====================================================================
-   *  Respaldo: exportar / importar JSON
-   * ===================================================================== */
-  function renderBackup() {
-    $('#lastBackup').textContent = state.lastExport
-      ? `Último respaldo: ${new Date(state.lastExport).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' })}`
-      : 'Aún sin respaldos';
+  function renderBoard() {
+    for (const l of live) { try { l.destroy && l.destroy(); } catch { /* */ } }
+    live = [];
+    const frag = document.createDocumentFragment();
+    const visible = CC.state.layout.filter((l) => !l.hidden);
+    for (const inst of visible) {
+      const T = CC.types[inst.type];
+      const card = h('section', { class: `card w${inst.size} t-${inst.type}`, 'data-id': inst.id });
+      if (organizing) card.append(ctrlBar(inst));
+      const actions = h('div', { class: 'head-actions' }), bodyEl = h('div', { class: 'card-body' });
+      if (!T.bare) card.append(h('div', { class: 'card-head' }, h('h2', { text: inst.title || T.name }), actions));
+      card.append(bodyEl);
+      try {
+        const api = T.mount({ body: bodyEl, head: actions, data: CC.state.data[inst.id], save: CC.save, inst, card }) || {};
+        live.push(api);
+      } catch (e) {
+        console.error(e);
+        bodyEl.textContent = 'No se pudo mostrar esta sección.';
+      }
+      frag.append(card);
+    }
+    if (!visible.length) {
+      frag.append(h('div', { class: 'card empty w3' },
+        h('h2', { text: 'Tu panel está vacío' }),
+        h('p', { class: 'muted', text: 'Agrega las secciones que quieras desde el catálogo.' }),
+        h('button', { class: 'btn primary', type: 'button', text: '+ Agregar sección', onclick: () => openSheet('catalog') })));
+    }
+    board.replaceChildren(frag);
+    document.body.classList.toggle('organizing', organizing);
+    if (query) applyFilter();
   }
 
-  $('#exportBtn').addEventListener('click', () => {
-    state.lastExport = new Date().toISOString();
-    save();
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = h('a', { href: url, download: `centro-comando-${today()}.json` });
+  /* Filtro del buscador en modo "Mi panel" */
+  function applyFilter() {
+    board.querySelectorAll('.card').forEach((c) => {
+      if (c.dataset.keep) { c.hidden = false; return; }
+      const hay = (c.textContent + ' ' + [...c.querySelectorAll('textarea,input[type=text]')].map((x) => x.value).join(' ')).toLowerCase();
+      c.hidden = !!query && !hay.includes(query);
+    });
+  }
+  CC.filterBoard = (q) => { query = String(q || '').trim().toLowerCase(); applyFilter(); };
+
+  /* ---------- Exportar / importar / restablecer ---------- */
+  CC.exportData = () => {
+    CC.state.settings.lastExport = new Date().toISOString();
+    CC.flush();
+    const url = URL.createObjectURL(new Blob([JSON.stringify(CC.state, null, 2)], { type: 'application/json' }));
+    const a = h('a', { href: url, download: `centro-comando-${CC.today()}.json` });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    renderBackup();
     toast('💾 Respaldo exportado');
-  });
-
-  $('#importBtn').addEventListener('click', () => $('#importFile').click());
+    refreshSheet();
+  };
+  CC.importPick = () => $('#importFile').click();
   $('#importFile').addEventListener('change', async (e) => {
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
     try {
-      if (file.size > 10 * 1024 * 1024) throw new Error('grande');
-      const data = JSON.parse(await file.text());
-      if (!data || typeof data !== 'object' || Array.isArray(data) || data.version == null) throw new Error('formato');
-      const next = normalize(data);
-      const msg = `Se reemplazarán TODOS los datos actuales por los del archivo:\n\n` +
-        `• ${next.links.length} accesos\n• ${next.tasks.length} tareas\n• ${next.expenses.length} gastos\n• ${next.monthly.items.length} recordatorios\n\n¿Continuar?`;
-      if (!confirm(msg)) return;
-      state = next;
-      rollover(); save(); renderAll();
+      if (file.size > 20 * 1024 * 1024) throw new Error('grande');
+      const next = CC.normalize(JSON.parse(await file.text()));
+      if (!next) throw new Error('formato');
+      const names = next.layout.map((l) => CC.types[l.type].name);
+      if (!confirm(`Se reemplazarán TODOS los datos actuales por los del archivo (${next.layout.length} secciones${names.length ? ': ' + [...new Set(names)].slice(0, 6).join(', ') : ''}).\n\n¿Continuar?`)) return;
+      CC.state = next; applyAppearance(); CC.flush(); renderBoard(); refreshSheet();
       toast('✅ Datos importados');
-    } catch {
-      toast('❌ Archivo no válido');
+    } catch { toast('❌ Archivo no válido'); }
+  });
+  CC.resetSettings = () => {
+    if (!confirm('¿Restablecer tema, color, densidad y demás ajustes de apariencia? Tus secciones y datos no se tocan.')) return;
+    const last = CC.state.settings.lastExport;
+    CC.state.settings = { ...CC.defaultSettings(), lastExport: last };
+    applyAppearance(); commit(); toast('Apariencia restablecida');
+  };
+  CC.resetAll = () => {
+    if (!confirm('⚠️ Esto BORRA todos tus datos y secciones y vuelve al inicio. ¿Seguro?')) return;
+    if (!confirm('Última confirmación: no se puede deshacer (a menos que tengas un respaldo JSON). ¿Borrar todo?')) return;
+    CC.state = firstRun(); applyAppearance(); CC.flush(); renderBoard(); refreshSheet();
+    toast('Todo restablecido');
+  };
+
+  /* ---------- Gestor "Personalizar" ---------- */
+  const sheet = $('#sheet'), sheetBody = $('#sheetBody');
+  let tab = 'sections';
+  const TABS = [['sections', 'Secciones'], ['catalog', 'Catálogo'], ['look', 'Apariencia'], ['data', 'Datos']];
+
+  function openSheet(t) {
+    tab = t || tab;
+    if (!sheet.open) sheet.showModal();
+    refreshSheet(true);
+  }
+  function refreshSheet(top) {
+    if (!sheet.open) return;
+    const y = top ? 0 : sheetBody.scrollTop;
+    $('#sheetTabs').replaceChildren(...TABS.map(([k, l]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === k), class: tab === k ? 'on' : '', text: l, onclick: () => { tab = k; refreshSheet(true); } })));
+    sheetBody.replaceChildren({ sections: panelSections, catalog: panelCatalog, look: panelLook, data: panelData }[tab]());
+    sheetBody.scrollTop = y;
+  }
+  $('#sheetClose').addEventListener('click', () => sheet.close());
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+
+  function panelSections() {
+    const L = CC.state.layout;
+    const wrap = h('div', {}, h('p', { class: 'muted small', text: 'Reordena (arrastra ⠿ o usa las flechas), cambia el ancho, oculta o quita secciones. Al ocultar, tus datos se conservan.' }));
+    if (!L.length) wrap.append(h('p', { class: 'muted', text: 'No tienes secciones. Ve al Catálogo para agregar.' }));
+    const ulEl = h('ul', { class: 'seclist' });
+    let dragId = null;
+    L.forEach((inst, i) => {
+      const T = CC.types[inst.type];
+      const ib = (text, label, fn, dis) => h('button', { type: 'button', class: 'cbtn', 'aria-label': label, title: label, text, disabled: dis, onclick: fn });
+      const li = h('li', { class: 'secrow' + (inst.hidden ? ' off' : ''), draggable: 'true' },
+        h('span', { class: 'grip', 'aria-hidden': 'true', text: '⠿' }),
+        h('button', { type: 'button', class: 'secname', onclick: () => rename(inst.id), title: 'Renombrar' }, h('span', { text: T.icon }), ' ', inst.title || T.name),
+        h('select', { 'aria-label': 'Ancho', onchange: (e) => setSize(inst.id, +e.target.value) }, SIZES.map(([v, l]) => h('option', { value: v, text: l, selected: inst.size === v }))),
+        ib('↑', 'Subir', () => move(inst.id, -1), i === 0), ib('↓', 'Bajar', () => move(inst.id, 1), i === L.length - 1),
+        ib(inst.hidden ? '👁‍🗨' : '👁', inst.hidden ? 'Mostrar' : 'Ocultar', () => hide(inst.id)), ib('🗑', 'Quitar', () => remove(inst.id)));
+      li.addEventListener('dragstart', (e) => { dragId = inst.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', inst.id); li.classList.add('dragging'); });
+      li.addEventListener('dragend', () => li.classList.remove('dragging'));
+      li.addEventListener('dragover', (e) => { e.preventDefault(); });
+      li.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (!dragId || dragId === inst.id) return;
+        const from = idx(dragId), to = idx(inst.id);
+        const [m] = CC.state.layout.splice(from, 1);
+        CC.state.layout.splice(to, 0, m);
+        commit();
+      });
+      ulEl.append(li);
+    });
+    wrap.append(ulEl, h('button', { class: 'btn primary', type: 'button', text: '+ Agregar sección', onclick: () => { tab = 'catalog'; refreshSheet(true); } }));
+    return wrap;
+  }
+
+  function panelCatalog() {
+    const wrap = h('div', {}, h('p', { class: 'muted small', text: 'Agrega las secciones que quieras. Puedes tener varias del mismo tipo (por ejemplo, dos listas de tareas o dos cuentas regresivas).' }));
+    const grid = h('div', { class: 'catalog' });
+    for (const type of CC.order.filter((k) => CC.types[k])) {
+      const T = CC.types[type], n = CC.state.layout.filter((l) => l.type === type).length;
+      grid.append(h('div', { class: 'cat-card' },
+        h('div', { class: 'cat-ico', text: T.icon }),
+        h('div', { class: 'cat-info' }, h('strong', { text: T.name }), h('span', { class: 'muted small', text: T.desc }), n ? h('span', { class: 'pill', text: `${n} en uso` }) : null),
+        h('button', { type: 'button', class: 'btn primary', text: '+ Agregar', onclick: () => {
+          const id = CC.addInst(CC.state, type);
+          CC.save(); renderBoard(); refreshSheet();
+          toast(`✅ “${T.name}” agregada`);
+          if (window.matchMedia('(max-width: 700px)').matches) { /* en móvil el sheet cubre todo; se ve al cerrar */ }
+          setTimeout(() => board.querySelector(`[data-id="${id}"]`)?.scrollIntoView?.({ block: 'nearest' }), 50);
+        } })));
     }
+    wrap.append(grid);
+    return wrap;
+  }
+
+  function seg(opts, cur, pick, label) {
+    return h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label }, opts.map(([v, l]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(cur === v), class: cur === v ? 'on' : '', text: l, onclick: () => pick(v) })));
+  }
+  function panelLook() {
+    const st = CC.state.settings;
+    const set = (k, v) => { st[k] = v; applyAppearance(); CC.save(); renderBoard(); refreshSheet(); };
+    const sec = (title, ...kids) => h('div', { class: 'opt' }, h('h4', { text: title }), kids);
+    return h('div', {},
+      sec('Tema', h('div', { class: 'themes' }, Object.entries(CC.THEMES).map(([k, t]) =>
+        h('button', { type: 'button', class: 'theme' + (st.theme === k ? ' on' : ''), 'aria-pressed': String(st.theme === k), onclick: () => set('theme', k) },
+          h('span', { class: 'sw', style: `background:linear-gradient(135deg, ${t.sw[0]}, ${t.sw[1]}), ${t.meta}` }), h('span', { text: t.name }))))),
+      sec('Color de acento', h('div', { class: 'swatches' },
+        CC.ACCENTS.map((c) => h('button', { type: 'button', class: 'swatch', 'aria-label': c, 'aria-pressed': String(st.accent === c), style: `background:${c}`, onclick: () => set('accent', c) })),
+        h('label', { class: 'custom-color', title: 'Color personalizado' }, h('input', { type: 'color', value: st.accent, 'aria-label': 'Color personalizado', onchange: (e) => set('accent', e.target.value) }), h('span', { text: '＋' })))),
+      sec('Densidad de espacio', seg([['compact', 'Compacta'], ['comfortable', 'Cómoda'], ['spacious', 'Amplia']], st.density, (v) => set('density', v), 'Densidad')),
+      sec('Columnas (en pantallas grandes)', seg([['auto', 'Auto'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']], st.cols, (v) => set('cols', v), 'Columnas'),
+        h('p', { class: 'muted small', text: 'En iPad y celular el diseño se adapta solo a menos columnas.' })),
+      sec('Estilo de tarjetas', seg([['glass', 'Cristal'], ['solid', 'Sólido']], st.cards, (v) => set('cards', v), 'Estilo')),
+      sec('Tu nombre (para el saludo)', h('input', { type: 'text', value: st.name, maxlength: 30, placeholder: 'Opcional', 'aria-label': 'Nombre', oninput: (e) => { st.name = e.target.value.trim(); CC.save(); } })),
+      sec('Zona horaria', h('select', { 'aria-label': 'Zona horaria', onchange: (e) => set('tz', e.target.value) }, CC.TZ.map(([v, l]) => h('option', { value: v, text: l, selected: st.tz === v }))),
+        h('p', { class: 'muted small', text: 'Define el saludo, la fecha y el cambio de día/mes. Por defecto usa la hora de tu dispositivo.' })),
+      sec('Moneda de gastos', h('select', { 'aria-label': 'Moneda', onchange: (e) => set('currency', e.target.value) }, CC.CURRENCIES.map((c) => h('option', { value: c, text: c, selected: st.currency === c })))));
+  }
+
+  function panelData() {
+    const last = CC.state.settings.lastExport;
+    return h('div', { class: 'opt' },
+      h('p', { class: 'muted small', text: 'Tus datos viven solo en este navegador. Exporta un archivo JSON e impórtalo en tu otro dispositivo para sincronizar.' }),
+      h('div', { class: 'row wrap' }, h('button', { class: 'btn primary grow', type: 'button', text: 'Exportar JSON', onclick: CC.exportData }), h('button', { class: 'btn grow', type: 'button', text: 'Importar JSON', onclick: CC.importPick })),
+      h('p', { class: 'muted small', text: last ? `Último respaldo: ${new Date(last).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' })}` : 'Aún sin respaldos' }),
+      h('hr'),
+      h('div', { class: 'row wrap' }, h('button', { class: 'btn grow', type: 'button', text: 'Restablecer apariencia', onclick: CC.resetSettings }), h('button', { class: 'btn danger grow', type: 'button', text: 'Borrar todo', onclick: CC.resetAll })));
+  }
+
+  /* ---------- Barra superior ---------- */
+  $('#addSec').addEventListener('click', () => openSheet('catalog'));
+  $('#custBtn').addEventListener('click', () => openSheet('sections'));
+  $('#orgBtn').addEventListener('click', (e) => {
+    organizing = !organizing;
+    e.currentTarget.setAttribute('aria-pressed', String(organizing));
+    e.currentTarget.textContent = organizing ? '✓ Listo' : '↕ Organizar';
+    renderBoard();
   });
 
-  /* =====================================================================
-   *  Inicio
-   * ===================================================================== */
-  function renderAll() {
-    renderLinks(); renderTasks(); renderNotes(); renderExpenses(); renderMonthly(); renderPomoCount(); renderPomo(); renderBackup();
-  }
+  /* ---------- Arranque ---------- */
+  CC.state = load();
+  applyAppearance();
+  if (!localStorage.getItem(CC.KEY)) CC.flush();
+  renderBoard();
+
+  setInterval(() => { for (const l of live) { if (l.tick) { try { l.tick(); } catch (e) { console.error(e); } } } }, 250);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) for (const l of live) l.tick && l.tick(); });
 
   // Sincroniza varias pestañas abiertas
   window.addEventListener('storage', (e) => {
-    if (e.key !== KEY) return;
-    state = load(); rollover();
-    const typing = document.activeElement === notes;
-    renderAll();
-    if (typing) notes.value = state.notes;
+    if (e.key !== CC.KEY || !e.newValue) return;
+    let st = null;
+    try { st = CC.normalize(JSON.parse(e.newValue)); } catch { /* ignorar */ }
+    if (!st || board.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+    CC.state = st; applyAppearance(); renderBoard(); refreshSheet();
   });
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
-
-  renderAll();
-  tickClock();
-  setInterval(tickClock, 1000);
 })();
